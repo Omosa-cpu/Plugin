@@ -103,6 +103,43 @@ async function run() {
     assert.strictEqual(source.channels, 1);
     assert.strictEqual(source.samples.length, 4);
 
+    const pathCases = [
+        {
+            path: "C:\\Users\\Administrator\\Music\\Untitled\\Toxic Lyrikali - Hate (Official Video).mp3",
+            url: "file:///C:/Users/Administrator/Music/Untitled/Toxic%20Lyrikali%20-%20Hate%20(Official%20Video).mp3"
+        },
+        {
+            path: "C:\\Media\\Toxic%20Lyrikali.mp3",
+            url: "file:///C:/Media/Toxic%20Lyrikali.mp3"
+        },
+        {
+            path: "C:\\Media\\Toxic%2520Lyrikali.mp3",
+            url: "file:///C:/Media/Toxic%2520Lyrikali.mp3"
+        }
+    ];
+    for (let pathIndex = 0; pathIndex < pathCases.length; pathIndex += 1) {
+        let openedUrl = "";
+        const pathUxp = {
+            storage: {
+                formats: { binary: "binary" },
+                localFileSystem: {
+                    getEntryWithUrl: async (url) => {
+                        openedUrl = url;
+                        return { read: async () => Buffer.from("audio data") };
+                    }
+                }
+            }
+        };
+        await assert.rejects(
+            () => readSelectedAudio(
+                createPremiereApi({ mediaPath: pathCases[pathIndex].path }),
+                pathUxp
+            ),
+            (error) => error.code === "AUDIO_DECODE_UNAVAILABLE"
+        );
+        assert.strictEqual(openedUrl, pathCases[pathIndex].url);
+    }
+
     await assert.rejects(
         () => getSelectedAudioSourceClip(createPremiereApi({ selectedItems: [] })),
         (error) => error.code === "NO_CLIP_SELECTED"

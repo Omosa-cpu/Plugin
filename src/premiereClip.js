@@ -71,6 +71,7 @@ async function getSelectedAudioSourceClip(premiere) {
     const projectItem = await clip.getProjectItem();
     const clipProjectItem = premiere.ClipProjectItem.cast(projectItem);
     const mediaPath = await clipProjectItem.getMediaFilePath();
+    console.log("[Beat Marker] Premiere media path:", mediaPath);
     if (!mediaPath) {
         throw createClipError("SOURCE_PATH_UNAVAILABLE", "Could not find the selected clip's source media file.");
     }
@@ -99,13 +100,19 @@ async function getSelectedAudioSourceClip(premiere) {
 }
 
 function toFileUrl(filePath) {
-    if (/^file:\/\//i.test(filePath)) return new URL(filePath).href;
-
-    const normalizedPath = filePath.replace(/\\/g, "/");
-    const url = normalizedPath.indexOf("//") === 0
-        ? `file:${normalizedPath}`
-        : `file:///${normalizedPath.replace(/^\/+/, "")}`;
-    return new URL(url).href;
+    console.log("[Beat Marker] toFileUrl input:", filePath);
+    let url;
+    if (/^file:\/\//i.test(filePath)) {
+        url = new URL(filePath).href;
+    } else {
+        const normalizedPath = filePath.replace(/\\/g, "/");
+        const fileUrl = normalizedPath.indexOf("//") === 0
+            ? `file:${normalizedPath}`
+            : `file:///${normalizedPath.replace(/^\/+/, "")}`;
+        url = new URL(fileUrl).href;
+    }
+    console.log("[Beat Marker] toFileUrl output:", url);
+    return url;
 }
 
 function toArrayBuffer(input) {
@@ -201,7 +208,9 @@ async function readSelectedAudio(premiere, uxp, onProgress, AudioContextConstruc
 
     let entry;
     try {
-        entry = await fileSystem.getEntryWithUrl(toFileUrl(selected.mediaPath));
+        const fileUrl = toFileUrl(selected.mediaPath);
+        console.log("[Beat Marker] getEntryWithUrl argument:", fileUrl);
+        entry = await fileSystem.getEntryWithUrl(fileUrl);
     } catch (error) {
         throw createClipError(
             "SOURCE_FILE_UNAVAILABLE",
