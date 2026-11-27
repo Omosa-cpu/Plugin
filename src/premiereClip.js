@@ -1,0 +1,238 @@
+const { decodeWavAsync } = require("./beatDetect");
+
+function createClipError(code, message) {
+    const error = new Error(message);
+    error.code = code;
+    return error;
+}
+
+async function getSelectedAudioSourceClip(premiere) {
+    const project = await premiere.Project.getActiveProject();
+    if (!project) {
+        throw createClipError("NO_SEQUENCE", "No sequence is open. Open a sequence and try again.");
+    }
+
+    const sequence = await project.getActiveSequence();
+    if (!sequence) {
+        throw createClipError("NO_SEQUENCE", "No sequence is open. Open a sequence and try again.");
+    }
+
+    const selection = await sequence.getSelection();
+    const selectedItems = await selection.getTrackItems();
+    if (!selectedItems.length) {
+        throw createClipError(
+            "NO_CLIP_SELECTED",
+            "No timeline clip is selected. Select an audio clip or a video clip with audio and try again."
+        );
+    }
+
+    const selectedAudioClips = [];
+    const trackCount = await sequence.getAudioTrackCount();
+    for (let trackIndex = 0; trackIndex < trackCount; trackIndex += 1) {
+        const track = await sequence.getAudioTrack(trackIndex);
+        const clips = track.getTrackItems(premiere.Constants.TrackItemType.CLIP, false);
+
+        for (let clipIndex = 0; clipIndex < clips.length; clipIndex += 1) {
+            if (await clips[clipIndex].getIsSelected()) {
+                selectedAudioClips.push(clips[clipIndex]);
+            }
+        }
+    }
+
+    if (selectedAudioClips.length > 1) {
+        throw createClipError("MULTIPLE_AUDIO_CLIPS", "Select one audio clip at a time.");
+    }
+
+    let clip = selectedAudioClips[0];
+    if (!clip) {
+        const videoTrackCount = await sequence.getVideoTrackCount();
+        const selectedVideoClips = [];
+        for (let trackIndex = 0; trackIndex < videoTrackCount; trackIndex += 1) {
+            const track = await sequence.getVideoTrack(trackIndex);
+            const clips = track.getTrackItems(premiere.Constants.TrackItemType.CLIP, false);
+
+            for (let clipIndex = 0; clipIndex < clips.length; clipIndex += 1) {
+                if (await clips[clipIndex].getIsSelected()) {
+                    selectedVideoClips.push(clips[clipIndex]);
+                }
+            }
+        }
+
+        if (selectedVideoClips.length > 1) {
+            throw createClipError("MULTIPLE_AUDIO_CLIPS", "Select one clip at a time.");
+        }
+        clip = selectedVideoClips[0];
+    }
+
+    if (!clip) {
+        throw createClipError("NO_AUDIO", "The selected clip has no audio. Select an audio clip or a video clip with audio.");
+    }
+
+    const projectItem = await clip.getProjectItem();
+    const clipProjectItem = premiere.ClipProjectItem.cast(projectItem);
+    const mediaPath = await clipProjectItem.getMediaFilePath();
+    if (!mediaPath) {
+        throw createClipError("SOURCE_PATH_UNAVAILABLE", "Could not find the selected clip's source media file.");
+    }
+
+    const [name, startTime, inPoint, outPoint, speed, reversed] = await Promise.all([
+        clip.getName(),
+        clip.getStartTime(),
+        clip.getInPoint(),
+        clip.getOutPoint(),
+        clip.getSpeed(),
+        clip.isSpeedReversed()
+    ]);
+
+    return {
+        project,
+        sequence,
+        clip,
+        name,
+        mediaPath,
+        startSeconds: startTime.seconds,
+        inPointSeconds: inPoint.seconds,
+        outPointSeconds: outPoint.seconds,
+        speed,
+        reversed
+    };
+}
+
+function toFileUrl(filePath) {
+    if (/^file:\/\//i.test(filePath)) return new URL(filePath).href;
+
+    const normalizedPath = filePath.replace(/\\/g, "/");
+    const url = normalizedPath.indexOf("//") === 0
+        ? `file:${normalizedPath}`
+        : `file:///${normalizedPath.replace(/^\/+/, "")}`;
+    return new URL(url).href;
+}
+
+function toArrayBuffer(input) {
+    if (input instanceof ArrayBuffer) return input;
+    if (ArrayBuffer.isView(input)) {
+        return input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength);
+    }
+    throw new Error("Source media data is not an ArrayBuffer.");
+}
+
+function getAudioContextConstructor() {
+    if (typeof AudioContext !== "undefined") return AudioContext;
+    return null;
+}
+
+async function decodeWithWebAudio(data, AudioContextConstructor, onProgress) {
+    const context = new AudioContextConstructor();
+    try {
+        const audioBuffer = await context.decodeAudioData(toArrayBuffer(data));
+        if (!audioBuffer.numberOfChannels || !audioBuffer.length || !audioBuffer.sampleRate) {
+            throw new Error("The media contains no decodable audio samples.");
+        }
+
+        const channels = [];
+        for (let channel = 0; channel < audioBuffer.numberOfChannels; channel += 1) {
+            channels.push(audioBuffer.getChannelData(channel));
+        }
+
+        const samples = new Float32Array(audioBuffer.length);
+        const chunkSize = 32768;
+        for (let start = 0; start < samples.length; start += chunkSize) {
+            const end = Math.min(samples.length, start + chunkSize);
+            for (let frame = start; frame < end; frame += 1) {
+                let monoSample = 0;
+                for (let channel = 0; channel < channels.length; channel += 1) {
+                    monoSample += channels[channel][frame];
+                }
+                samples[frame] = monoSample / channels.length;
+            }
+            if (onProgress) onProgress(end / samples.length);
+            if (end < samples.length) {
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+        }
+
+        return {
+            samples,
+            sampleRate: audioBuffer.sampleRate,
+            channels: audioBuffer.numberOfChannels
+        };
+    } finally {
+        if (typeof context.close === "function") await context.close();
+    }
+}
+
+async function decodeSourceAudio(mediaPath, data, onProgress, AudioContextConstructor) {
+    if (/\.wav$/i.test(mediaPath)) {
+        try {
+            return await decodeWavAsync(data, onProgress);
+        } catch (wavError) {
+            if (!AudioContextConstructor) {
+                throw createClipError("AUDIO_DECODE_FAILED", `Could not decode audio: ${wavError.message}`);
+            }
+        }
+    }
+
+    if (!AudioContextConstructor) {
+        throw createClipError(
+            "AUDIO_DECODE_UNAVAILABLE",
+            "Could not decode audio: this UXP host does not expose Web Audio decoding. Compressed-media support requires a local decoder."
+        );
+    }
+
+    try {
+        return await decodeWithWebAudio(data, AudioContextConstructor, onProgress);
+    } catch (error) {
+        throw createClipError(
+            "AUDIO_DECODE_FAILED",
+            `Could not decode audio: the UXP audio decoder could not read this source. It may have no audio stream or use an unsupported codec/container. ${error.message}`
+        );
+    }
+}
+
+async function readSelectedAudio(premiere, uxp, onProgress, AudioContextConstructor) {
+    const selected = await getSelectedAudioSourceClip(premiere);
+
+    const storage = uxp.storage;
+    const fileSystem = storage && storage.localFileSystem;
+    const binaryFormat = storage && storage.formats && storage.formats.binary;
+    if (!fileSystem || !binaryFormat || typeof fileSystem.getEntryWithUrl !== "function") {
+        throw createClipError("FILE_ACCESS_UNAVAILABLE", "Local source-file access is unavailable in this UXP host.");
+    }
+
+    let entry;
+    try {
+        entry = await fileSystem.getEntryWithUrl(toFileUrl(selected.mediaPath));
+    } catch (error) {
+        throw createClipError(
+            "SOURCE_FILE_UNAVAILABLE",
+            `Could not access the source media file. Check that it is online and the plugin has local-file access. ${error.message}`
+        );
+    }
+
+    let data;
+    try {
+        data = await entry.read({ format: binaryFormat });
+    } catch (error) {
+        throw createClipError(
+            "SOURCE_FILE_UNREADABLE",
+            `Could not read the source media file. ${error.message}`
+        );
+    }
+
+    const decoded = await decodeSourceAudio(
+        selected.mediaPath,
+        data,
+        onProgress,
+        AudioContextConstructor || getAudioContextConstructor()
+    );
+
+    return {
+        ...selected,
+        samples: decoded.samples,
+        sampleRate: decoded.sampleRate,
+        channels: decoded.channels
+    };
+}
+
+exports.getSelectedAudioSourceClip = getSelectedAudioSourceClip;
+exports.readSelectedAudio = readSelectedAudio;
