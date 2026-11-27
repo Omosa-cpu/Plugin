@@ -103,13 +103,12 @@ function toFileUrl(filePath) {
     console.log("[Beat Marker] toFileUrl input:", filePath);
     let url;
     if (/^file:\/\//i.test(filePath)) {
-        url = new URL(filePath).href;
+        url = filePath;
     } else {
         const normalizedPath = filePath.replace(/\\/g, "/");
-        const fileUrl = normalizedPath.indexOf("//") === 0
+        url = normalizedPath.indexOf("//") === 0
             ? `file:${normalizedPath}`
             : `file:///${normalizedPath.replace(/^\/+/, "")}`;
-        url = new URL(fileUrl).href;
     }
     console.log("[Beat Marker] toFileUrl output:", url);
     return url;
@@ -211,6 +210,7 @@ async function readSelectedAudio(premiere, uxp, onProgress, AudioContextConstruc
         const fileUrl = toFileUrl(selected.mediaPath);
         console.log("[Beat Marker] getEntryWithUrl argument:", fileUrl);
         entry = await fileSystem.getEntryWithUrl(fileUrl);
+        console.log("[Beat Marker] getEntryWithUrl succeeded:", fileUrl);
     } catch (error) {
         throw createClipError(
             "SOURCE_FILE_UNAVAILABLE",

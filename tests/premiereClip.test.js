@@ -97,7 +97,7 @@ async function run() {
         }
     };
     const source = await readSelectedAudio(premiere, uxp);
-    assert.strictEqual(requestedUrl, "file:///C:/Media/Track%20Audio.wav");
+    assert.strictEqual(requestedUrl, "file:///C:/Media/Track Audio.wav");
     assert.strictEqual(requestedFormat, "binary");
     assert.strictEqual(source.sampleRate, 16000);
     assert.strictEqual(source.channels, 1);
@@ -106,7 +106,7 @@ async function run() {
     const pathCases = [
         {
             path: "C:\\Users\\Administrator\\Music\\Untitled\\Toxic Lyrikali - Hate (Official Video).mp3",
-            url: "file:///C:/Users/Administrator/Music/Untitled/Toxic%20Lyrikali%20-%20Hate%20(Official%20Video).mp3"
+            url: "file:///C:/Users/Administrator/Music/Untitled/Toxic Lyrikali - Hate (Official Video).mp3"
         },
         {
             path: "C:\\Media\\Toxic%20Lyrikali.mp3",
