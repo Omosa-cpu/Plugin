@@ -51,8 +51,9 @@ export const Home = () => {
         setProgressText("Reading selected audio file...");
         setIsRunning(true);
 
-        readSelectedAudio(premierepro, uxp, (ratio) => {
-            setProgress(Math.round(ratio * 30));
+        readSelectedAudio(premierepro, uxp, (ratio, stage) => {
+            setProgress(ratio > 0 ? Math.max(1, Math.round(ratio * 30)) : 0);
+            if (stage) setProgressText(stage);
         })
             .then((source) => {
                 setSelectedClip({ name: source.name, mediaPath: source.mediaPath });
@@ -154,7 +155,7 @@ export const Home = () => {
             {error && <div className="beat-marker__error" role="alert">{error}</div>}
 
             <p className="beat-marker__hint beat-marker__format-note">
-                Supports PCM WAV and formats this UXP host can decode (MP4/AAC support varies).
+                Supports PCM WAV and MP3, plus formats this UXP host can decode (MP4/AAC support varies).
             </p>
 
             <details className="beat-marker__advanced">

@@ -228,7 +228,7 @@ function transformFft(real, imaginary, tables) {
 }
 
 function createOnsetContext(samples, sampleRate) {
-    const frameSize = 1024;
+    const frameSize = sampleRate <= 16000 ? 512 : 1024;
     const hopSize = sampleRate >= 32000 ? 512 : 256;
     const frameCount = Math.ceil(samples.length / hopSize);
     const window = new Float64Array(frameSize);
@@ -290,7 +290,7 @@ function getOnsetEnvelope(samples, sampleRate) {
 
 async function getOnsetEnvelopeAsync(samples, sampleRate, onProgress) {
     const context = createOnsetContext(samples, sampleRate);
-    const chunkSize = 16;
+    const chunkSize = 128;
 
     for (let start = 0; start < context.frameCount; start += chunkSize) {
         const end = Math.min(context.frameCount, start + chunkSize);

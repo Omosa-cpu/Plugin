@@ -122,6 +122,14 @@ function toArrayBuffer(input) {
     throw new Error("Source media data is not an ArrayBuffer.");
 }
 
+function toUint8Array(input) {
+    if (input instanceof ArrayBuffer) return new Uint8Array(input);
+    if (ArrayBuffer.isView(input)) {
+        return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    }
+    throw new Error("Source media data is not an ArrayBuffer or typed array.");
+}
+
 function getAudioContextConstructor() {
     if (typeof AudioContext !== "undefined") return AudioContext;
     return null;
@@ -167,7 +175,124 @@ async function decodeWithWebAudio(data, AudioContextConstructor, onProgress) {
     }
 }
 
-async function decodeSourceAudio(mediaPath, data, onProgress, AudioContextConstructor) {
+async function decodeMp3Async(data, onProgress, Mp3Module) {
+    const bytes = toUint8Array(data);
+    if (!bytes.length) throw new Error("The MP3 file is empty.");
+    if (onProgress) onProgress(0.01, "Initializing the MP3 decoder...");
+    console.log("[Beat Marker] MP3 source bytes:", bytes.byteLength);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const mp3 = Mp3Module || require("js-mp3");
+    const decoder = mp3.newDecoder(toArrayBuffer(data));
+    if (!decoder) {
+        throw new Error("The MP3 decoder could not initialize this file.");
+    }
+
+    const frameCount = decoder.frameStarts && decoder.frameStarts.length;
+    const sourceSampleRate = decoder.sampleRate;
+    if (!frameCount || !sourceSampleRate || !decoder.buf) {
+        throw new Error("The MP3 file contains no decodable audio frames.");
+    }
+
+    console.log("[Beat Marker] Pure-JS MP3 decoder initialized; frames:", frameCount);
+    if (onProgress) onProgress(0.01, "Decoding MP3 audio...");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const downsampleStep = Math.max(1, Math.round(sourceSampleRate / 11025));
+    let samples = new Float32Array(4096);
+    let totalSamples = 0;
+    let sampleSum = 0;
+    let samplesInWindow = 0;
+    let channelCount = 0;
+    let frameBuffer = decoder.buf;
+    const progressInterval = 128;
+    // Avoid js-mp3's whole-file PCM concatenation; process and release one frame at a time.
+    decoder.buf = null;
+
+    for (let frameIndex = 0; frameIndex < frameCount; frameIndex += 1) {
+        if (frameIndex > 0) {
+            const result = decoder.readFrame();
+            if (result.err) {
+                throw new Error(`Could not decode MP3 frame ${frameIndex + 1}: ${result.err}`);
+            }
+            frameBuffer = decoder.buf;
+            decoder.buf = null;
+        }
+
+        const channels = decoder.frame.header.numberOfChannels();
+        if (channelCount && channels !== channelCount) {
+            throw new Error("The MP3 decoder reported a changing channel count.");
+        }
+        channelCount = channels;
+
+        const bytesPerSampleFrame = channels * 2;
+        if (!frameBuffer || frameBuffer.byteLength % bytesPerSampleFrame !== 0) {
+            throw new Error(`The MP3 decoder returned invalid PCM for frame ${frameIndex + 1}.`);
+        }
+        const pcm = new DataView(frameBuffer);
+        const pcmFrameCount = frameBuffer.byteLength / bytesPerSampleFrame;
+
+        for (let frame = 0; frame < pcmFrameCount; frame += 1) {
+            let monoSample = 0;
+            for (let channel = 0; channel < channels; channel += 1) {
+                const offset = (frame * channels + channel) * 2;
+                monoSample += pcm.getInt16(offset, true) / 32768;
+            }
+            sampleSum += monoSample / channels;
+            samplesInWindow += 1;
+
+            if (samplesInWindow >= downsampleStep) {
+                if (totalSamples === samples.length) {
+                    const expandedSamples = new Float32Array(samples.length * 2);
+                    expandedSamples.set(samples);
+                    samples = expandedSamples;
+                }
+                samples[totalSamples] = sampleSum / samplesInWindow;
+                totalSamples += 1;
+                sampleSum = 0;
+                samplesInWindow = 0;
+            }
+        }
+
+        if ((frameIndex + 1) % progressInterval === 0 || frameIndex + 1 === frameCount) {
+            if (onProgress) {
+                onProgress((frameIndex + 1) / frameCount, "Decoding MP3 audio...");
+            }
+            if ((frameIndex + 1) % 1024 === 0 || frameIndex + 1 === frameCount) {
+                console.log(`[Beat Marker] Decoded MP3 frames ${frameIndex + 1}/${frameCount}.`);
+            }
+            if (frameIndex + 1 < frameCount) {
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+        }
+    }
+
+    if (samplesInWindow) {
+        if (totalSamples === samples.length) {
+            const expandedSamples = new Float32Array(samples.length * 2);
+            expandedSamples.set(samples);
+            samples = expandedSamples;
+        }
+        samples[totalSamples] = sampleSum / samplesInWindow;
+        totalSamples += 1;
+    }
+
+    if (!totalSamples) throw new Error("The MP3 file contains no decodable audio samples.");
+
+    return {
+        samples: samples.subarray(0, totalSamples),
+        sampleRate: sourceSampleRate / downsampleStep,
+        channels: channelCount
+    };
+}
+
+async function decodeSourceAudio(
+    mediaPath,
+    data,
+    onProgress,
+    AudioContextConstructor,
+    Mp3Module
+) {
     if (/\.wav$/i.test(mediaPath)) {
         try {
             return await decodeWavAsync(data, onProgress);
@@ -175,6 +300,14 @@ async function decodeSourceAudio(mediaPath, data, onProgress, AudioContextConstr
             if (!AudioContextConstructor) {
                 throw createClipError("AUDIO_DECODE_FAILED", `Could not decode audio: ${wavError.message}`);
             }
+        }
+    }
+
+    if (/\.mp3$/i.test(mediaPath)) {
+        try {
+            return await decodeMp3Async(data, onProgress, Mp3Module);
+        } catch (error) {
+            throw createClipError("AUDIO_DECODE_FAILED", `Could not decode MP3 audio: ${error.message}`);
         }
     }
 
@@ -195,7 +328,13 @@ async function decodeSourceAudio(mediaPath, data, onProgress, AudioContextConstr
     }
 }
 
-async function readSelectedAudio(premiere, uxp, onProgress, AudioContextConstructor) {
+async function readSelectedAudio(
+    premiere,
+    uxp,
+    onProgress,
+    AudioContextConstructor,
+    Mp3Module
+) {
     const selected = await getSelectedAudioSourceClip(premiere);
 
     const storage = uxp.storage;
@@ -232,7 +371,8 @@ async function readSelectedAudio(premiere, uxp, onProgress, AudioContextConstruc
         selected.mediaPath,
         data,
         onProgress,
-        AudioContextConstructor || getAudioContextConstructor()
+        AudioContextConstructor || getAudioContextConstructor(),
+        Mp3Module
     );
 
     return {

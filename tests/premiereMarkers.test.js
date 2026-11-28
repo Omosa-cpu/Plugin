@@ -2,7 +2,7 @@ const assert = require("assert");
 
 const { addSequenceMarkers, mapBeatsToSequence } = require("../src/premiereMarkers");
 
-function createMockPremiere(initialMarkers) {
+function createMockPremiere(initialMarkers, omitGuid) {
     let nextGuid = 1;
     const markers = initialMarkers || [];
     const labels = [];
@@ -13,8 +13,7 @@ function createMockPremiere(initialMarkers) {
         }),
         createAddMarkerAction: (name, type, start, duration, comments) => ({
             apply: () => {
-                markers.push({
-                    guid: { toString: () => `new-${nextGuid++}` },
+                const marker = {
                     name,
                     type,
                     start,
@@ -27,7 +26,11 @@ function createMockPremiere(initialMarkers) {
                     createSetColorByIndexAction(colorIndex) {
                         return { apply: () => { this.color = colorIndex; } };
                     }
-                });
+                };
+                if (!omitGuid) {
+                    marker.guid = { toString: () => `new-${nextGuid++}` };
+                }
+                markers.push(marker);
             }
         })
     };
@@ -131,6 +134,22 @@ async function run() {
     ]);
     assert(mock.markers.slice(1).every((marker) => marker.color === 4));
     assert.deepStrictEqual(mock.labels, ["Add Beat Marker Markers", "Set Beat Marker Color"]);
+
+    const markerWithoutGuid = {
+        getComments: () => "Beat Marker"
+    };
+    const missingGuidMock = createMockPremiere([markerWithoutGuid], true);
+    const missingGuidResult = await addSequenceMarkers(
+        missingGuidMock.premiere,
+        missingGuidMock.project,
+        {},
+        clip,
+        beats,
+        { interval: "two-beats", color: "blue", clearOld: true }
+    );
+    assert.strictEqual(missingGuidResult.markerCount, 3);
+    assert.strictEqual(missingGuidMock.markers.includes(markerWithoutGuid), false);
+    assert.strictEqual(missingGuidMock.markers.length, 3);
 
     console.log("Sequence time mapping and marker transaction tests passed.");
 }

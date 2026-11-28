@@ -2,6 +2,42 @@ const assert = require("assert");
 
 const { getSelectedAudioSourceClip, readSelectedAudio } = require("../src/premiereClip");
 
+function createPcmFrame(frameSamples) {
+    const pcm = Buffer.alloc(frameSamples.length * 4);
+    frameSamples.forEach((channels, index) => {
+        pcm.writeInt16LE(Math.round(channels[0] * 32768), index * 4);
+        pcm.writeInt16LE(Math.round(channels[1] * 32768), index * 4 + 2);
+    });
+    return pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength);
+}
+
+function createMockMp3Module(frames, sampleRate) {
+    const module = { instances: [] };
+    module.newDecoder = (input) => {
+        assert(input instanceof ArrayBuffer);
+        const decoder = {
+            inputLength: input.byteLength,
+            sampleRate: sampleRate || 44100,
+            frameStarts: frames.map((frame, index) => index),
+            frameIndex: 0,
+            buf: createPcmFrame(frames[0]),
+            frame: { header: { numberOfChannels: () => 2 } },
+            readFrame() {
+                assert.strictEqual(this.buf, null);
+                this.frameIndex += 1;
+                if (this.frameIndex >= frames.length) {
+                    return { err: "UnexpectedEOF" };
+                }
+                this.buf = createPcmFrame(frames[this.frameIndex]);
+                return {};
+            }
+        };
+        module.instances.push(decoder);
+        return decoder;
+    }
+    return module;
+}
+
 function createWavSample() {
     const dataSize = 8;
     const wav = Buffer.alloc(44 + dataSize);
@@ -119,6 +155,10 @@ async function run() {
     ];
     for (let pathIndex = 0; pathIndex < pathCases.length; pathIndex += 1) {
         let openedUrl = "";
+        const mp3Module = createMockMp3Module([
+            [[0.2, 0.1], [0.4, 0.2]],
+            [[0.6, 0.3], [0.8, 0.4]]
+        ]);
         const pathUxp = {
             storage: {
                 formats: { binary: "binary" },
@@ -130,13 +170,14 @@ async function run() {
                 }
             }
         };
-        await assert.rejects(
-            () => readSelectedAudio(
-                createPremiereApi({ mediaPath: pathCases[pathIndex].path }),
-                pathUxp
-            ),
-            (error) => error.code === "AUDIO_DECODE_UNAVAILABLE"
+        const mp3Source = await readSelectedAudio(
+            createPremiereApi({ mediaPath: pathCases[pathIndex].path }),
+            pathUxp,
+            undefined,
+            undefined,
+            mp3Module
         );
+        assert.strictEqual(mp3Source.sampleRate, 11025);
         assert.strictEqual(openedUrl, pathCases[pathIndex].url);
     }
 
@@ -155,9 +196,50 @@ async function run() {
         () => getSelectedAudioSourceClip(createPremiereApi({ project: null })),
         (error) => error.code === "NO_SEQUENCE"
     );
+    const mp3Progress = [];
+    const mp3Stages = [];
+    const mp3Frames = Array.from({ length: 9 }, (value, index) => [
+        [index * 0.08, 0],
+        [index * 0.08 + 0.02, 0]
+    ]);
+    const mp3Module = createMockMp3Module(mp3Frames);
+    const mp3Source = await readSelectedAudio(
+        createPremiereApi({ mediaPath: "C:\\Media\\Track Audio.mp3" }),
+        {
+            storage: {
+                formats: { binary: "binary" },
+                localFileSystem: {
+                    getEntryWithUrl: async () => ({
+                        read: async () => new Uint8Array(32769)
+                    })
+                }
+            }
+        },
+        (ratio, stage) => {
+            mp3Progress.push(ratio);
+            mp3Stages.push(stage);
+        },
+        undefined,
+        mp3Module
+    );
+    assert.strictEqual(mp3Source.sampleRate, 11025);
+    assert.strictEqual(mp3Source.channels, 2);
+    [0.025, 0.105, 0.185, 0.265, 0.325].forEach((expected, index) => {
+        assert(Math.abs(mp3Source.samples[index] - expected) < 0.001);
+    });
+    assert.deepStrictEqual(mp3Progress, [0.01, 0.01, 1]);
+    assert.deepStrictEqual(mp3Stages, [
+        "Initializing the MP3 decoder...",
+        "Decoding MP3 audio...",
+        "Decoding MP3 audio..."
+    ]);
+    const mp3Decoder = mp3Module.instances[0];
+    assert.strictEqual(mp3Decoder.inputLength, 32769);
+    assert.strictEqual(mp3Decoder.frameIndex, 8);
+    assert.strictEqual(mp3Decoder.buf, null);
     await assert.rejects(
         () => readSelectedAudio(
-            createPremiereApi({ mediaPath: "C:\\Media\\Track Audio.mp3" }),
+            createPremiereApi({ mediaPath: "C:\\Media\\Video.mp4" }),
             uxp
         ),
         (error) => error.code === "AUDIO_DECODE_UNAVAILABLE"

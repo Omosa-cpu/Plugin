@@ -9,12 +9,13 @@ No network access or cloud service is used.
 
 - UXP manifest version 5; Premiere Pro 26.2.0 or later.
 - Reliably reads uncompressed integer PCM WAV files (8-, 16-, 24-, or 32-bit).
-- For compressed media such as MP4/MOV, MP3, AAC, and floating-point WAV, the
-  panel feature-detects UXP's Web Audio `AudioContext.decodeAudioData` and tries
-  the host decoder. Codec/container support varies by Premiere UXP runtime. If
-  the host does not expose that API or cannot decode the stream, a local
-  MP4/container demuxer plus audio codec decoder is needed; no such decoder or
-  binary is bundled.
+- MP3 files are decoded locally with the bundled pure-JavaScript `js-mp3`
+  decoder; Web Audio and WebAssembly are not used. PCM is processed frame by
+  frame and downsampled to reduce peak memory. This decoder supports MPEG-1
+  Layer III files.
+- For MP4/MOV, AAC, and floating-point WAV, the panel feature-detects UXP's Web
+  Audio `AudioContext.decodeAudioData` and tries the host decoder. Codec/container
+  support varies by Premiere UXP runtime.
 - The plugin needs local file-system access to open the selected clip's source
   path. The manifest requests `localFileSystem: "fullAccess"` so the panel can
   read that path without asking the user to browse for the same file.
@@ -24,10 +25,14 @@ No network access or cloud service is used.
   its source.
 - Beat detection estimates tempo in the 60-200 BPM range. Tempo can be
   ambiguous for sparse, syncopated, or strongly half-/double-time material.
-- The complete source media file is read and decoded in memory; long or
-  high-rate files can use substantial memory. PCM decode and beat analysis
-  yield between chunks so the panel can update its progress. Native compressed
-  media decoding is controlled by the UXP host.
+- The complete source media file is read in memory. Long or high-rate files can
+  use substantial memory, though MP3 PCM is processed one frame at a time.
+  WAV, MP3, and beat analysis yield between chunks so the panel can update its
+  progress. Native compressed media decoding for other supported formats is
+  controlled by the UXP host.
+- MP3 input is decoded frame by frame, mixed to mono, and downsampled to
+  approximately 11 kHz before beat analysis. Progress updates are batched to
+  keep the UXP panel responsive without excessive UI work.
 - Marker creation and removal are grouped into one Premiere undo transaction.
   Marker color is applied in a second transaction, so undo color separately
   from marker creation.
@@ -54,11 +59,11 @@ Run the local tests:
 npm test
 ```
 
-The tests use a generated PCM WAV sample and mocked Premiere objects. They
-verify WAV decoding, beat detection, selection/source-file handling, the
-compressed-media decode fallback, clip-time mapping, intervals, marker
-clearing, marker colors, and transaction grouping. They do not replace testing
-inside Premiere Pro.
+The tests use a generated PCM WAV sample and mocked Premiere objects and MP3
+decoder. They verify WAV decoding, beat detection, MP3 PCM conversion,
+selection/source-file handling, host compressed-media decode fallback,
+clip-time mapping, intervals, marker clearing, marker colors, and transaction
+grouping. They do not replace testing inside Premiere Pro.
 
 ## Load and debug with UXP Developer Tool
 

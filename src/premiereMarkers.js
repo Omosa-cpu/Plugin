@@ -43,7 +43,8 @@ function mapBeatsToSequence(beatTimes, clip, interval) {
 }
 
 function getMarkerGuid(marker) {
-    return marker.guid.toString();
+    const guid = marker && marker.guid;
+    return guid == null ? null : guid.toString();
 }
 
 async function addSequenceMarkers(premiere, project, sequence, clip, beatTimes, options) {
@@ -61,7 +62,13 @@ async function addSequenceMarkers(premiere, project, sequence, clip, beatTimes, 
 
     const markers = await premiere.Markers.getMarkers(sequence);
     const existingMarkers = markers.getMarkers();
-    const existingGuids = new Set(existingMarkers.map(getMarkerGuid));
+    const existingGuids = new Set(existingMarkers
+        .map(getMarkerGuid)
+        .filter((guid) => guid !== null));
+    const existingMarkerReferences = new Set(existingMarkers);
+    const existingBeatMarkerCount = existingMarkers.filter(
+        (marker) => marker.getComments() === BEAT_MARKER_TAG
+    ).length;
     const oldBeatMarkers = settings.clearOld
         ? existingMarkers.filter((marker) => marker.getComments() === BEAT_MARKER_TAG)
         : [];
@@ -86,10 +93,27 @@ async function addSequenceMarkers(premiere, project, sequence, clip, beatTimes, 
         throw new Error("Premiere could not add markers to the active sequence.");
     }
 
-    const createdMarkers = markers.getMarkers().filter((marker) => (
-        !existingGuids.has(getMarkerGuid(marker))
-        && marker.getComments() === BEAT_MARKER_TAG
-    ));
+    const resultingMarkers = markers.getMarkers();
+    let createdMarkers = resultingMarkers.filter((marker) => {
+        if (marker.getComments() !== BEAT_MARKER_TAG) return false;
+        const guid = getMarkerGuid(marker);
+        return guid === null
+            ? !existingMarkerReferences.has(marker)
+            : !existingGuids.has(guid);
+    });
+
+    if (createdMarkers.length !== plannedMarkers.length) {
+        const beatMarkers = resultingMarkers.filter(
+            (marker) => marker.getComments() === BEAT_MARKER_TAG
+        );
+        if (settings.clearOld && beatMarkers.length === plannedMarkers.length) {
+            createdMarkers = beatMarkers;
+        } else if (existingGuids.size === 0
+            && beatMarkers.length === existingBeatMarkerCount + plannedMarkers.length) {
+            createdMarkers = beatMarkers.slice(existingBeatMarkerCount);
+        }
+    }
+
     if (createdMarkers.length !== plannedMarkers.length) {
         throw new Error("Premiere added an unexpected number of Beat Marker markers.");
     }
